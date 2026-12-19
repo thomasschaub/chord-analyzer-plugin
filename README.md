@@ -12,7 +12,7 @@ It also listens to its audio input and estimates the notes being played there.
 
 ## Build
 
-Requires CMake 3.20+ and a C++17 compiler: the Xcode command line tools on
+Requires CMake 3.20+ and a C++20 compiler: the Xcode command line tools on
 macOS; MinGW-w64 (e.g. `scoop install mingw ninja`) or MSVC on Windows.
 
 ```sh
