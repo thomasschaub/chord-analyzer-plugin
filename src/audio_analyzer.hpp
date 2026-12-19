@@ -12,6 +12,9 @@
 // and allocation-free. Everything else runs on the analysis thread.
 namespace audio {
 
+// M_PI is not standard C++ (MSVC hides it behind _USE_MATH_DEFINES).
+inline constexpr double kPi = 3.14159265358979323846;
+
 // Recent mono samples. One writer (the audio thread) appends; one reader
 // (the analysis thread) copies out the latest window.
 class SampleRing {
@@ -68,7 +71,7 @@ public:
         n_ = n;
         twiddles_.resize(n / 2);
         for (size_t i = 0; i < n / 2; ++i) {
-            double a = -2.0 * M_PI * static_cast<double>(i) / static_cast<double>(n);
+            double a = -2.0 * kPi * static_cast<double>(i) / static_cast<double>(n);
             twiddles_[i] = {static_cast<float>(std::cos(a)), static_cast<float>(std::sin(a))};
         }
         bitrev_.resize(n);
@@ -140,7 +143,7 @@ public:
         fft_.prepare(n);
         window_.resize(n);
         for (size_t i = 0; i < n; ++i) {
-            window_[i] = 0.5f - 0.5f * static_cast<float>(std::cos(2.0 * M_PI * i / n));
+            window_[i] = 0.5f - 0.5f * static_cast<float>(std::cos(2.0 * kPi * i / n));
         }
         spectrum_.resize(n);
         mag_.resize(n / 2 + 1);
