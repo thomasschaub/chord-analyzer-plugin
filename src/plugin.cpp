@@ -1,5 +1,6 @@
 #include <clap/clap.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -79,6 +80,50 @@ struct ChordAnalyzer {
     clap_plugin_t plugin{};
 };
 
+// -------- shared key --------
+// Every instance in this process follows one key: setting it on one track
+// sets it on all. A new instance starts in the shared key; a loaded state
+// still restores the instance's own. Instances are created, destroyed and
+// edited on the host's main thread; the mutex only guards the list itself.
+
+std::mutex gInstancesMutex;
+std::vector<ChordAnalyzer*> gInstances;
+
+void registerInstance(ChordAnalyzer* self) {
+    std::lock_guard<std::mutex> lk(gInstancesMutex);
+    if (!gInstances.empty()) {
+        self->scaleRoot.store(gInstances.front()->scaleRoot.load());
+        self->scaleType.store(gInstances.front()->scaleType.load());
+    }
+    gInstances.push_back(self);
+}
+
+void unregisterInstance(ChordAnalyzer* self) {
+    std::lock_guard<std::mutex> lk(gInstancesMutex);
+    gInstances.erase(std::remove(gInstances.begin(), gInstances.end(), self), gInstances.end());
+}
+
+// Sets the key on every instance and marks each changed one's project dirty.
+// Main thread only (mark_dirty is).
+void setSharedScale(uint8_t root, uint8_t type) {
+    std::vector<const clap_host_t*> changed;
+    {
+        std::lock_guard<std::mutex> lk(gInstancesMutex);
+        for (ChordAnalyzer* inst : gInstances) {
+            if (inst->scaleRoot.load() == root && inst->scaleType.load() == type) continue;
+            inst->scaleRoot.store(root);
+            inst->scaleType.store(type);
+            changed.push_back(inst->host);
+        }
+    }
+    // Outside the lock, in case the host calls back into the plugin.
+    for (const clap_host_t* host : changed) {
+        auto* hostState = static_cast<const clap_host_state_t*>(
+            host->get_extension(host, CLAP_EXT_STATE));
+        if (hostState && hostState->mark_dirty) hostState->mark_dirty(host);
+    }
+}
+
 #if CHORD_HAS_GUI
 void fillChordSnapshot(void* userData, ChordSnapshot* out) {
     if (!out) return;
@@ -147,17 +192,9 @@ void onResetHistory(void* userData) {
     std::memset(self->pcCounts, 0, sizeof(self->pcCounts));
 }
 
-void onScaleChanged(void* userData, uint8_t root, uint8_t type) {
-    auto* self = static_cast<ChordAnalyzer*>(userData);
+void onScaleChanged(void*, uint8_t root, uint8_t type) {
     if (root > 11 || type >= scale::kTypeCount) return;
-    if (self->scaleRoot.load() == root && self->scaleType.load() == type) return;
-    self->scaleRoot.store(root);
-    self->scaleType.store(type);
-
-    // Let the host know the project has unsaved changes.
-    auto* hostState = static_cast<const clap_host_state_t*>(
-        self->host->get_extension(self->host, CLAP_EXT_STATE));
-    if (hostState && hostState->mark_dirty) hostState->mark_dirty(self->host);
+    setSharedScale(root, type);
 }
 #endif
 
@@ -321,6 +358,7 @@ bool plugin_init(const clap_plugin_t*) { return true; }
 
 void plugin_destroy(const clap_plugin_t* p) {
     auto* self = static_cast<ChordAnalyzer*>(p->plugin_data);
+    unregisterInstance(self);
     stopAnalysis(self);
     delete self;
 }
@@ -665,6 +703,8 @@ const clap_plugin_t* create_plugin(const clap_plugin_factory_t*,
     self->plugin.process           = plugin_process;
     self->plugin.get_extension     = plugin_get_extension;
     self->plugin.on_main_thread    = plugin_on_main_thread;
+
+    registerInstance(self);
 
     return &self->plugin;
 }
